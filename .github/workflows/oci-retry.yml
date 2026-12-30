@@ -30,7 +30,7 @@ jobs:
           key_file=~/.oci/oci_api_key.pem
           EOF
 
-          echo "${{ secrets.OCI_SSH_PUB_KEY }}" > ~/.oci/id_rsa.pub
+          printf '%s\n' "${{ secrets.OCI_SSH_PUB_KEY }}" > ~/.oci/id_rsa.pub
 
       - name: Check & Launch automation-vps
         run: |
@@ -63,7 +63,11 @@ jobs:
               --boot-volume-size-in-gbs 50 \
               --ssh-authorized-keys-file ~/.oci/id_rsa.pub; then
               echo "SUCCESS on $FD!"
+              curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+                -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
+                -d text="🎉 SUCCESS! automation-vps created on $FD in ap-singapore-1! Check OCI Console for your Public IP."
               exit 0
             fi
+            sleep 15
           done
           echo "All 3 fault domains out of capacity. Will retry in 5 minutes."
