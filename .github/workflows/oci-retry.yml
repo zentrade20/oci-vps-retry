@@ -1,0 +1,69 @@
+name: OCI VPS Auto-Retry
+
+on:
+  schedule:
+    - cron: '*/5 * * * *' # Runs every 5 minutes
+  workflow_dispatch:       # Lets you test manually anytime
+
+jobs:
+  launch-vps:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install OCI CLI
+        run: |
+          pip install oci-cli
+
+      - name: Configure OCI
+        run: |
+          mkdir -p ~/.oci
+          cat << 'EOF' > ~/.oci/oci_api_key.pem
+          ${{ secrets.OCI_KEY_CONTENT }}
+          EOF
+          chmod 600 ~/.oci/oci_api_key.pem
+
+          cat << 'EOF' > ~/.oci/config
+          [DEFAULT]
+          user=${{ secrets.OCI_USER_OCID }}
+          fingerprint=${{ secrets.OCI_FINGERPRINT }}
+          tenancy=${{ secrets.OCI_TENANCY_OCID }}
+          region=${{ secrets.OCI_REGION }}
+          key_file=~/.oci/oci_api_key.pem
+          EOF
+
+          echo "${{ secrets.OCI_SSH_PUB_KEY }}" > ~/.oci/id_rsa.pub
+
+      - name: Check & Launch automation-vps
+        run: |
+          COMP_ID="${{ secrets.OCI_TENANCY_OCID }}"
+          AD="UaNx:AP-SINGAPORE-1-AD-1"
+
+          # Stop if automation-vps is already running or provisioning
+          EXISTING=$(oci compute instance list --compartment-id "$COMP_ID" --display-name "automation-vps" --query "data[?\"lifecycle-state\"=='RUNNING' || \"lifecycle-state\"=='PROVISIONING'].id | [0]" --raw-output)
+          if [ -n "$EXISTING" ] && [ "$EXISTING" != "null" ]; then
+            echo "automation-vps already exists ($EXISTING)! Skipping."
+            exit 0
+          fi
+
+          VCN_ID=$(oci network vcn list --compartment-id "$COMP_ID" --display-name "automation-vcn" --query "data[0].id" --raw-output)
+          SUB_ID=$(oci network subnet list --compartment-id "$COMP_ID" --vcn-id "$VCN_ID" --query "data[0].id" --raw-output)
+          IMG_ID=$(oci compute image list --compartment-id "$COMP_ID" --operating-system "Canonical Ubuntu" --shape "VM.Standard.A1.Flex" --sort-by TIMECREATED --sort-order DESC --query "data[?contains(\"display-name\", '24.04') && contains(\"display-name\", 'Minimal')].id | [0]" --raw-output)
+
+          for FD in FAULT-DOMAIN-1 FAULT-DOMAIN-2 FAULT-DOMAIN-3; do
+            echo "Trying $FD..."
+            if oci compute instance launch \
+              --availability-domain "$AD" \
+              --fault-domain "$FD" \
+              --compartment-id "$COMP_ID" \
+              --shape "VM.Standard.A1.Flex" \
+              --shape-config '{"ocpus":1,"memoryInGBs":6}' \
+              --display-name "automation-vps" \
+              --image-id "$IMG_ID" \
+              --subnet-id "$SUB_ID" \
+              --assign-public-ip true \
+              --boot-volume-size-in-gbs 50 \
+              --ssh-authorized-keys-file ~/.oci/id_rsa.pub; then
+              echo "SUCCESS on $FD!"
+              exit 0
+            fi
+          done
+          echo "All 3 fault domains out of capacity. Will retry in 5 minutes."
